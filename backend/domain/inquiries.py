@@ -2,6 +2,7 @@
 
 from core.errors import DomainError
 from core.jobs import enqueue
+from domain import bookings
 from domain.network import SAILING_DOCKS, SAILING_FIELDS
 from domain.travel_contracts import InquiryState
 
@@ -55,11 +56,14 @@ def inquiry_detail(conn, inquiry_id):
     if inquiry is None:
         raise DomainError(404, "查询不存在")
     if inquiry["state"] == InquiryState.QUEUED:
-        return {"inquiry": inquiry, "matches": []}
-    matches = conn.execute(
-        f"""SELECT m.rank,{SAILING_FIELDS} FROM ferry_inquiry_matches m
-            JOIN ferry_sailings s ON s.code=m.sailing_code {SAILING_DOCKS}
-            WHERE m.inquiry_id=%s ORDER BY m.rank""",
-        (inquiry_id,),
-    ).fetchall()
-    return {"inquiry": inquiry, "matches": matches}
+        result = {"inquiry": inquiry, "matches": []}
+    else:
+        matches = conn.execute(
+            f"""SELECT m.rank,{SAILING_FIELDS} FROM ferry_inquiry_matches m
+                JOIN ferry_sailings s ON s.code=m.sailing_code {SAILING_DOCKS}
+                WHERE m.inquiry_id=%s ORDER BY m.rank""",
+            (inquiry_id,),
+        ).fetchall()
+        result = {"inquiry": inquiry, "matches": matches}
+    result["booking"] = bookings.booking_detail(conn, inquiry_id)
+    return result

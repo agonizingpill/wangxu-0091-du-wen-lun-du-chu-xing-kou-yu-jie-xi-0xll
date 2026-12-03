@@ -29,14 +29,23 @@ curl http://localhost:18390/health
 4. 08:10 运营向 `POST /inquiries` 提交 `{"utterance":"明天早上从南渡去石港，带自行车","service_day":"2026-12-03"}`；用 `GET /jobs/{job_id}` 跟踪 worker。
 5. `GET /inquiries/{id}` 返回 `clarify` 和石港东、石港岛两个候选，运营向乘客确认“石港东”。
 6. 用 `POST /inquiries/{id}/resolve` 提交 `{"arrival":"STONE_E"}`，查询新任务和新问句。合法班次为 08:10 的 `SW-E-081`，仍有 5 个自行车位。
-7. 09:00 运营尝试把共享词“南渡”绑定到白汐客运码头，复核时收到同范围冲突，管理员以 `decision=rejected` 留存理由。
-8. `GET /inquiries?state=clarify` 检查原始旅客描述和待澄清记录。对排队中的查询可先读任务状态；没有符合条件的班次会标为 `no_sailing`。
+7. 旅客补充“先看石港东，没船就去石港岛码头”时，向 `POST /inquiries` 提交带偏好链的问句；首选无合适班次会自动改报备选，并在结果里写明改乘理由。报班用 `POST /inquiries/{id}/booking`，可在同一请求的 `updates` 里附带船期变更。
+8. 09:00 运营尝试把共享词“南渡”绑定到白汐客运码头，复核时收到同范围冲突，管理员以 `decision=rejected` 留存理由。
+9. `GET /inquiries?state=clarify` 检查原始旅客描述和待澄清记录。对排队中的查询可先读任务状态；没有符合条件的班次会标为 `no_sailing`。
 
 ## 匹配口径
 
 输入为口语问句、查询基准日和可选线路范围。应用做 NFKC 归一、去空白与词典最长匹配，按“从、由”和“到、去”等方向词填槽。正式码头名称总是可识别，候选词经审批后才进入词典。省略线路范围时，跨范围同名词保留全部候选。`bay` 或 `island` 同时加载本范围与共享词。
 
 “今、明、后天”相对于请求给出的基准日计算。时间槽采用当地时刻表的半开区间，明确钟点匹配一分钟，确认“8点前”时不含 8:00。车辆、时段或日期冲突将要求重新表达。班次结果按发船时间和编号升序，最多 12 项。无论出行方式，班次须有可用乘客位；带自行车或汽车还需对应车位。查询结果仅供咨询，车位数字来自静态演示时刻表。
+
+### 首选与备选
+
+旅客说“先看石港东，没船就去石港岛码头”时，服务把到达码头解析成有序偏好链，并沿用原出行日、时段和车位要求逐档筛选：首选码头仍有合适的船就只返回首选；首选全部不可乘才看备选。选中备选时，问句记录当时改乘的理由（首选在原条件下无合适的船）。备选引导语必须是“没/无……船、班次、票”或“就去、改到、换到”等明确改乘说法，普通的“去/到”不会被切成备选句。单说“石港”这类一名多码的简称仍然保留全部候选并要求澄清，不会静默二选一；即使它出现在备选小句里也要先问清。
+
+### 报班与船期更新
+
+`POST /inquiries/{id}/booking` 把报班确认和船期更新放在同一事务内提交。`updates` 可携带多条班次变更（缺省作用于所报班次，也可用 `sailing_code` 指向同事务的其他班次），每条实际变更都写入 `ferry_sailing_logs`；没有任何字段变化会被拒绝。提交后按原问句口径复核：班次被取消、乘客位或对应车位归零导致不可乘，或更新让首选码头重新有船而旅客报的是备选，都返回 409 并请重新选择，整笔事务回滚。同一问句链的重试确认是幂等的，不重复留答，已报班次与选择理由通过 `GET /inquiries/{id}` 与 `GET /inquiries/{id}/booking` 核对。`GET /sailings/{code}/logs`查看班次的更新留痕。
 
 同一数据可用幂等 seed 重现。澄清沿用原问句的槽位快照，以子问句记录补充选择。用于演示的班次只发布在 2026-12-04。
 
@@ -51,6 +60,6 @@ curl http://localhost:18390/health
 
 `docker compose ps` 应显示 gateway、backend、worker、db、redis 健康。调试时可用 `docker compose logs backend worker`。本机开发所需依赖见 `backend/requirements.txt`。Python 3.11.2 环境下，从 `backend/` 运行 `uvicorn main:app --reload`，另行设置可达的 `DATABASE_URL`、`REDIS_URL` 与 `JWT_SECRET`。在 Compose 中，通过 `GATEWAY_PORT`、`BACKEND_PORT`、`DB_PORT` 调整宿主端口，`SEED_DEMO` 控制演示数据自动导入。面向共享环境部署时先修改演示口令、数据库口令和 JWT 密钥。Docker 清理命令为 `docker compose down -v`。
 
-状态约束在 `010_ferry_network.sql`（班次）、`011_dock_alias_review.sql`（别名）、`012_travel_inquiries.sql`（问句）。请求类型见 `domain/alias_routes.py` 与 `domain/travel_contracts.py`，解释出的 `Vehicle` 由 `domain/understanding.py` 传给 `domain/schedule.py`。
+状态约束在 `010_ferry_network.sql`（班次）、`011_dock_alias_review.sql`（别名）、`012_travel_inquiries.sql`（问句）与 `013_sailing_updates_bookings.sql`（船期留痕、报班）。请求类型见 `domain/alias_routes.py` 与 `domain/travel_contracts.py`，解释出的 `Vehicle` 由 `domain/understanding.py` 传给 `domain/schedule.py`，报班事务在 `domain/bookings.py`。
 
 MIT 许可。详见 [LICENSE](LICENSE)。

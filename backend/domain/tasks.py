@@ -9,6 +9,10 @@ from domain.travel_contracts import InquiryState
 from domain.understanding import finalize, interpret
 
 
+def _dock_labels(conn) -> dict[str, str]:
+    return {row["code"]: row["label"] for row in conn.execute("SELECT code,label FROM ferry_docks")}
+
+
 def run(conn, kind, payload):
     if kind != "interpret_ferry_question":
         raise DomainError(422, "未知的轮渡查询任务")
@@ -33,6 +37,20 @@ def run(conn, kind, payload):
         state = InquiryState.CLARIFY
     else:
         state = InquiryState.READY if codes else InquiryState.NO_SAILING
+    if state == InquiryState.READY:
+        labels = _dock_labels(conn)
+        chosen_arrival = conn.execute(
+            "SELECT arrival_dock FROM ferry_sailings WHERE code=%s", (codes[0],)
+        ).fetchone()["arrival_dock"]
+        chain = intent.get("arrival_chain") or []
+        if chosen_arrival in chain and chain.index(chosen_arrival) > 0:
+            reason = f"首选{labels[chain[0]]}在原出行日、时段和车位要求下没有合适的船，改乘备选{labels[chosen_arrival]}"
+        elif len(chain) > 1:
+            reason = f"按旅客偏好首选{labels[chosen_arrival]}，该码头有合适的船"
+        else:
+            reason = f"按旅客指定到达{labels[chosen_arrival]}匹配可乘班次"
+        intent["selected_arrival"] = chosen_arrival
+        intent["choice_reason"] = reason
     for rank, code in enumerate(codes, start=1):
         conn.execute(
             "INSERT INTO ferry_inquiry_matches(inquiry_id,sailing_code,rank) VALUES (%s,%s,%s)",
